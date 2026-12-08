@@ -167,7 +167,8 @@ class DashboardController extends Controller
         foreach ($lines as $line) {
             $font = $line['title'] ? '/F2' : '/F1';
             $size = $line['title'] ? 11 : 10;
-            $escaped = str_replace(['\\', '(', ')'], ['\\\\', '\\(', '\\)'], $line['text']);
+            $latin = @iconv('UTF-8', 'ISO-8859-1//TRANSLIT', $line['text']) ?: $line['text'];
+            $escaped = str_replace(['\\', '(', ')'], ['\\\\', '\\(', '\\)'], $latin);
             $stream .= sprintf("BT %s %d Tf 1 0 0 1 48 %d Tm (%s) Tj ET\n", $font, $size, $y, $escaped);
             $y -= 18;
             if ($y < 50) {
@@ -198,8 +199,10 @@ class DashboardController extends Controller
         $pdf .= "trailer\n<< /Size " . (count($objects) + 1) . " /Root 1 0 R >>\nstartxref\n{$xrefPos}\n%%EOF";
 
         return response($pdf, 200, [
-            'Content-Type'        => 'application/pdf',
-            'Content-Disposition' => "attachment; filename={$filename}.pdf",
+            'Content-Type'           => 'application/pdf',
+            'Content-Disposition'    => "attachment; filename=\"{$filename}.pdf\"",
+            'Content-Length'         => (string) strlen($pdf),
+            'X-Content-Type-Options' => 'nosniff',
         ]);
     }
 }

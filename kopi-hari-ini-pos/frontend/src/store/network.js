@@ -24,6 +24,7 @@ export const useNetworkStore = create((set, get) => ({
     const savedLastSync = await getMeta('last_sync_at', null)
     set({ offlineSince: savedOfflineSince, lastSyncAt: savedLastSync })
     await get().refreshPendingCount()
+    let hasCompletedInitialHealthCheck = false
 
     const checkHealth = async () => {
       if (!navigator.onLine) {
@@ -51,8 +52,10 @@ export const useNetworkStore = create((set, get) => ({
         await setMeta('offline_since', null)
         set({ isOnline: true, offlineSince: null })
 
-        // Auto-sync queued offline transactions when coming back online
-        if (wasOffline && get().pendingCount > 0) {
+        // Sync queued transactions on startup as well as when connectivity returns.
+        const shouldSyncPending = !hasCompletedInitialHealthCheck || wasOffline
+        hasCompletedInitialHealthCheck = true
+        if (shouldSyncPending && get().pendingCount > 0) {
           get().syncQueue()
         }
       } catch {

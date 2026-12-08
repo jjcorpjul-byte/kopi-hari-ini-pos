@@ -27,21 +27,29 @@ export default function LaporanPage() {
     queryFn: () => api.get(`/reports/profit-loss?year=${year}&month=${month}`).then((r) => r.data.data),
   })
 
-  const downloadReport = (format) => {
-    const url = `/api/reports/profit-loss/export?year=${year}&month=${month}&format=${format}`
-    const token = localStorage.getItem('khi_token')
-    fetch(url, { headers: { Authorization: `Bearer ${token}` } })
-      .then((res) => {
-        if (!res.ok) throw new Error('Download failed')
-        return res.blob()
-      })
-      .then((blob) => {
-        const a = document.createElement('a')
-        a.href = URL.createObjectURL(blob)
-        a.download = `laporan-laba-rugi-${year}-${String(month).padStart(2, '0')}.${format}`
-        a.click()
-      })
-      .catch(() => toast(`Gagal mengunduh laporan ${format.toUpperCase()}`, 'error'))
+  const downloadReport = async (format) => {
+    try {
+      const res = await api.get(
+        `/reports/profit-loss/export?year=${year}&month=${month}&format=${format}`,
+        { responseType: 'blob' }
+      )
+      const contentType = String(res.headers?.['content-type'] || '')
+      if (format === 'pdf' && !contentType.includes('application/pdf')) {
+        throw new Error('Respons server bukan file PDF')
+      }
+      const mime = format === 'pdf' ? 'application/pdf' : 'text/csv;charset=utf-8'
+      const blob = new Blob([res.data], { type: mime })
+      const blobUrl = URL.createObjectURL(blob)
+      const a = document.createElement('a')
+      a.href = blobUrl
+      a.download = `laporan-laba-rugi-${year}-${String(month).padStart(2, '0')}.${format}`
+      document.body.appendChild(a)
+      a.click()
+      document.body.removeChild(a)
+      setTimeout(() => URL.revokeObjectURL(blobUrl), 1000)
+    } catch {
+      toast(`Gagal mengunduh laporan ${format.toUpperCase()}`, 'error')
+    }
   }
 
   const trendData = data?.margin_trend ?? []

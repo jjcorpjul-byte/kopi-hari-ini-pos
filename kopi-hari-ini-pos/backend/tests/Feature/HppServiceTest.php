@@ -90,6 +90,38 @@ class HppServiceTest extends TestCase
         $this->assertEquals(14600, $product->current_cost);
     }
 
+    #[\PHPUnit\Framework\Attributes\Test]
+    public function restock_endpoint_persists_restock_batch_and_movement(): void
+    {
+        $admin   = User::factory()->create(['role' => 'admin']);
+        $product = $this->makeProduct(['current_cost' => 15400, 'stock_qty' => 10]);
+
+        $response = $this->actingAs($admin, 'sanctum')->postJson('/api/restocks', [
+            'product_id' => $product->id,
+            'qty'        => 5,
+            'unit_cost'  => 14000,
+        ]);
+
+        $response->assertCreated();
+        $this->assertDatabaseHas('restocks', [
+            'id'         => $response->json('data.id'),
+            'product_id' => $product->id,
+            'user_id'    => $admin->id,
+            'unit_cost'  => 14000,
+        ]);
+        $this->assertDatabaseHas('stock_batches', [
+            'restock_id' => $response->json('data.id'),
+            'product_id' => $product->id,
+            'qty_in'     => 5,
+        ]);
+        $this->assertDatabaseHas('stock_movements', [
+            'reference_type' => 'Restock',
+            'reference_id'   => $response->json('data.id'),
+            'type'           => 'restock',
+        ]);
+        $this->assertEquals(15, $product->fresh()->stock_qty);
+    }
+
     // FR-13: Stok terpotong setelah checkout
 
     #[\PHPUnit\Framework\Attributes\Test]
@@ -125,6 +157,31 @@ class HppServiceTest extends TestCase
         $this->assertNotNull($movement);
         $this->assertEquals(-2, $movement->qty_change);
         $this->assertEquals(46, $movement->qty_after);
+    }
+
+    #[\PHPUnit\Framework\Attributes\Test]
+    public function checkout_persists_negative_profit_when_cost_exceeds_selling_price(): void
+    {
+        $user    = User::factory()->create(['role' => 'kasir']);
+        $product = $this->makeProduct(['current_cost' => 100000, 'stock_qty' => 5, 'selling_price' => 30000]);
+
+        $response = $this->actingAs($user, 'sanctum')->postJson('/api/transactions', [
+            'payment_method' => 'tunai',
+            'paid_amount'    => 33000,
+            'items'          => [['product_id' => $product->id, 'qty' => 1]],
+        ]);
+
+        $response->assertCreated();
+        $transactionId = $response->json('data.id');
+
+        $this->assertDatabaseHas('transaction_items', [
+            'transaction_id' => $transactionId,
+            'line_profit'    => -70000,
+        ]);
+        $this->assertDatabaseHas('transactions', [
+            'id'           => $transactionId,
+            'gross_profit' => -67000,
+        ]);
     }
 
     // FR-08: Penolakan stok kurang

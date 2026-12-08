@@ -44,26 +44,27 @@ export default function RiwayatPage() {
   })
   const meta = resData?.meta ?? {}
 
-  const handleExport = () => {
-    const params = new URLSearchParams()
-    if (type) params.set('type', type)
-    if (from) params.set('from', from)
-    if (to) params.set('to', to)
-    const token = localStorage.getItem('khi_token')
-    fetch(`/api/stock-movements/export?${params.toString()}`, {
-      headers: { Authorization: `Bearer ${token}` },
-    })
-      .then((res) => {
-        if (!res.ok) throw new Error('Export failed')
-        return res.blob()
+  const handleExport = async () => {
+    try {
+      const params = new URLSearchParams()
+      if (type) params.set('type', type)
+      if (from) params.set('from', from)
+      if (to) params.set('to', to)
+      const res = await api.get(`/stock-movements/export?${params.toString()}`, {
+        responseType: 'blob',
       })
-      .then((blob) => {
-        const a = document.createElement('a')
-        a.href = URL.createObjectURL(blob)
-        a.download = `riwayat-stok-${new Date().toISOString().slice(0, 10)}.csv`
-        a.click()
-      })
-      .catch(() => toast('Gagal mengekspor CSV riwayat stok', 'error'))
+      const blob = new Blob([res.data], { type: 'text/csv;charset=utf-8' })
+      const blobUrl = URL.createObjectURL(blob)
+      const a = document.createElement('a')
+      a.href = blobUrl
+      a.download = `riwayat-stok-${new Date().toISOString().slice(0, 10)}.csv`
+      document.body.appendChild(a)
+      a.click()
+      document.body.removeChild(a)
+      setTimeout(() => URL.revokeObjectURL(blobUrl), 1000)
+    } catch {
+      toast('Gagal mengekspor CSV riwayat stok', 'error')
+    }
   }
 
   return (

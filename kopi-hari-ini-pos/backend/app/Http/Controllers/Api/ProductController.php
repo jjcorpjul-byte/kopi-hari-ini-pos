@@ -50,7 +50,7 @@ class ProductController extends Controller
         }
 
         $perPage = $request->query('per_page') === 'all' ? 500 : 20;
-        $paginated = $query->orderBy('name')->paginate($perPage);
+        $paginated = $query->orderByDesc('id')->paginate($perPage);
 
         $totalSku = Product::count();
         $habis    = Product::where('stock_qty', '<=', 0)->count();
@@ -140,17 +140,21 @@ class ProductController extends Controller
             // Set initial cost via direct query (bypassing guarded)
             Product::where('id', $product->id)->update(['current_cost' => $initialCost]);
 
-            // If initial stock is provided, record as restock
-            if (!empty($data['initial_stock']) && $data['initial_stock'] > 0 && $initialCost > 0) {
-                $product->refresh();
-                $this->stock->recordRestock(
-                    $product,
-                    (float) $data['initial_stock'],
-                    $initialCost,
-                    null,
-                    'Stok awal produk baru',
-                    $request->user()->id
-                );
+            // If initial stock is provided, record as restock (or set initial stock if cost is 0)
+            if (!empty($data['initial_stock']) && $data['initial_stock'] > 0) {
+                if ($initialCost > 0) {
+                    $product->refresh();
+                    $this->stock->recordRestock(
+                        $product,
+                        (float) $data['initial_stock'],
+                        $initialCost,
+                        null,
+                        'Stok awal produk baru',
+                        $request->user()->id
+                    );
+                } else {
+                    Product::where('id', $product->id)->update(['stock_qty' => (float) $data['initial_stock']]);
+                }
             }
 
             return $product->fresh();

@@ -37,8 +37,8 @@ kopi-hari-ini-pos/
 
 ```bash
 cd backend
-cp ../.env.example .env
-# Sesuaikan DB_DATABASE, DB_USERNAME, dan DB_PASSWORD di .env
+cp .env.example .env
+# Pastikan DB_HOST, DB_DATABASE, DB_USERNAME, dan DB_PASSWORD sesuai dengan MySQL lokal
 composer install
 php artisan key:generate
 php artisan migrate:fresh --seed
@@ -59,6 +59,8 @@ npm run dev
 ```bash
 docker compose up -d
 ```
+
+Backend di Docker Compose terhubung ke layanan MySQL `mysql` dan menggunakan kredensial development yang didefinisikan di `docker-compose.yml`.
 
 ## Akun Demo Ter-seed
 
