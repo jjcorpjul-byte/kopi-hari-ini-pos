@@ -205,11 +205,14 @@ class StockService
      */
     public function generateInvoiceNo(\Carbon\Carbon $occurredAt): string
     {
-        $prefix  = 'TRX-' . $occurredAt->format('md') . '-';
-        $lastNo  = Transaction::where('invoice_no', 'like', $prefix . '%')
+        $prefix = 'TRX-' . $occurredAt->format('md') . '-';
+        $latest = Transaction::where('invoice_no', 'like', $prefix . '%')
             ->lockForUpdate()
-            ->count();
+            ->orderByDesc('invoice_no')
+            ->value('invoice_no');
 
-        return $prefix . str_pad($lastNo + 1, 4, '0', STR_PAD_LEFT);
+        $nextSeq = $latest ? ((int) substr($latest, strlen($prefix))) + 1 : 1;
+
+        return $prefix . str_pad((string) $nextSeq, 4, '0', STR_PAD_LEFT);
     }
 }

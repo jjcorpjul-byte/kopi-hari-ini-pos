@@ -49,7 +49,13 @@ class ProductController extends Controller
             };
         }
 
-        $paginated = $query->orderBy('name')->paginate(20);
+        $perPage = $request->query('per_page') === 'all' ? 500 : 20;
+        $paginated = $query->orderBy('name')->paginate($perPage);
+
+        $totalSku = Product::count();
+        $habis    = Product::where('stock_qty', '<=', 0)->count();
+        $menipis  = Product::whereRaw('stock_qty > 0 AND stock_qty <= low_stock_threshold')->count();
+        $aman     = max(0, $totalSku - $habis - $menipis);
 
         return response()->json([
             'data' => $paginated->map(fn($p) => $this->formatProduct($p)),
@@ -58,6 +64,12 @@ class ProductController extends Controller
                 'current_page' => $paginated->currentPage(),
                 'last_page'    => $paginated->lastPage(),
                 'per_page'     => $paginated->perPage(),
+                'counts'       => [
+                    'total_sku' => $totalSku,
+                    'aman'      => $aman,
+                    'menipis'   => $menipis,
+                    'habis'     => $habis,
+                ],
             ],
         ]);
     }

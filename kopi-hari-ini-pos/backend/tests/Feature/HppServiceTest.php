@@ -262,4 +262,159 @@ class HppServiceTest extends TestCase
         $this->postJson('/api/auth/login', ['username' => 'testuser2', 'password' => 'wrong'])
             ->assertStatus(422);
     }
+
+    // FR-08: FIFO across two lots
+
+    #[\PHPUnit\Framework\Attributes\Test]
+    public function fifo_consumes_oldest_batch_first_and_recalculates_cost(): void
+    {
+        Setting::setValue('hpp_method', 'fifo');
+        $admin   = User::factory()->create(['role' => 'admin']);
+        $kasir   = User::factory()->create(['role' => 'kasir']);
+        $product = $this->makeProduct(['current_cost' => 0, 'stock_qty' => 0, 'selling_price' => 30000]);
+
+        \Illuminate\Support\Facades\DB::transaction(function () use ($product, $admin) {
+            $locked = Product::where('id', $product->id)->lockForUpdate()->first();
+            $this->stock->recordRestock($locked, 5, 10000, 'Supplier A', null, $admin->id, now()->subDays(2)->toDateTimeString());
+            $locked = Product::where('id', $product->id)->lockForUpdate()->first();
+            $this->stock->recordRestock($locked, 5, 14000, 'Supplier B', null, $admin->id, now()->subDay()->toDateTimeString());
+        });
+
+        $tx = \App\Models\Transaction::create([
+            'invoice_no'     => 'TRX-FIFO-0001',
+            'user_id'        => $kasir->id,
+            'subtotal'       => 0,
+            'tax_amount'     => 0,
+            'total'          => 0,
+            'payment_method' => 'tunai',
+            'paid_amount'    => 0,
+            'change_amount'  => 0,
+            'total_cogs'     => 0,
+            'gross_profit'   => 0,
+            'occurred_at'    => now(),
+        ]);
+
+        // Sell 7 units: 5 @ 10.000 + 2 @ 14.000 = 78.000
+        [$unitCost, $lineCogs] = \Illuminate\Support\Facades\DB::transaction(function () use ($product, $kasir, $tx) {
+            $locked = Product::where('id', $product->id)->lockForUpdate()->first();
+            return $this->stock->deductForSale($locked, 7, $kasir->id, $tx);
+        });
+
+        $this->assertEquals(78000, $lineCogs);
+        $product->refresh();
+        $this->assertEquals(3, $product->stock_qty);
+        $this->assertEquals(14000, $product->current_cost);
+    }
+
+    // FR-07: StockMovement append-only immutability
+
+    #[\PHPUnit\Framework\Attributes\Test]
+    public function stock_movement_cannot_be_updated_or_deleted(): void
+    {
+        $user    = User::factory()->create(['role' => 'admin']);
+        $product = $this->makeProduct(['current_cost' => 10000, 'stock_qty' => 10]);
+
+        $movement = \App\Models\StockMovement::create([
+            'product_id'  => $product->id,
+            'user_id'     => $user->id,
+            'type'        => 'restock',
+            'qty_before'  => 10,
+            'qty_change'  => 5,
+            'qty_after'   => 15,
+            'cost_before' => 10000,
+            'cost_after'  => 10000,
+            'occurred_at' => now(),
+        ]);
+
+        $this->expectException(\RuntimeException::class);
+        $movement->update(['qty_change' => 99]);
+    }
+
+    // FR-02 & Data filtering: Manajer blocked from /api/products & Kasir POS hides HPP
+
+    #[\PHPUnit\Framework\Attributes\Test]
+    public function manajer_cannot_access_products_endpoint(): void
+    {
+        $manajer = User::factory()->create(['role' => 'manajer']);
+        $this->actingAs($manajer, 'sanctum')
+            ->getJson('/api/products')
+            ->assertStatus(403);
+    }
+
+    #[\PHPUnit\Framework\Attributes\Test]
+    public function kasir_pos_products_hides_current_cost(): void
+    {
+        $kasir = User::factory()->create(['role' => 'kasir']);
+        $this->makeProduct(['current_cost' => 11400, 'stock_qty' => 20, 'selling_price' => 22000]);
+
+        $response = $this->actingAs($kasir, 'sanctum')->getJson('/api/products/pos');
+        $response->assertStatus(200);
+        $first = $response->json('data.0');
+        $this->assertArrayNotHasKey('current_cost', $first);
+    }
+
+    // FR-03: Selling price must exceed HPP
+
+    #[\PHPUnit\Framework\Attributes\Test]
+    public function selling_price_must_exceed_hpp(): void
+    {
+        $admin   = User::factory()->create(['role' => 'admin']);
+        $product = $this->makeProduct(['current_cost' => 15000, 'stock_qty' => 10, 'selling_price' => 25000]);
+
+        $this->actingAs($admin, 'sanctum')
+            ->putJson("/api/products/{$product->id}", ['selling_price' => 12000])
+            ->assertStatus(422)
+            ->assertJsonPath('message', 'Harga jual harus lebih besar dari HPP.');
+    }
+
+    // FR-16: Offline sync batch
+
+    #[\PHPUnit\Framework\Attributes\Test]
+    public function offline_sync_handles_accepted_duplicate_and_failed(): void
+    {
+        $kasir   = User::factory()->create(['role' => 'kasir']);
+        $product = $this->makeProduct(['current_cost' => 10000, 'stock_qty' => 5, 'selling_price' => 20000]);
+        $uuid1   = \Illuminate\Support\Str::uuid()->toString();
+        $uuid2   = \Illuminate\Support\Str::uuid()->toString();
+
+        // First sync: 1 accepted, 1 failed (stock insufficient)
+        $res1 = $this->actingAs($kasir, 'sanctum')->postJson('/api/transactions/sync', [
+            'transactions' => [
+                [
+                    'client_uuid'    => $uuid1,
+                    'occurred_at'    => now()->subMinutes(10)->toIso8601String(),
+                    'payment_method' => 'qris',
+                    'paid_amount'    => 44000,
+                    'items'          => [['product_id' => $product->id, 'qty' => 2]],
+                ],
+                [
+                    'client_uuid'    => $uuid2,
+                    'occurred_at'    => now()->subMinutes(5)->toIso8601String(),
+                    'payment_method' => 'qris',
+                    'paid_amount'    => 220000,
+                    'items'          => [['product_id' => $product->id, 'qty' => 10]],
+                ],
+            ],
+        ]);
+
+        $res1->assertStatus(200)
+            ->assertJsonPath('data.0.status', 'accepted')
+            ->assertJsonPath('data.1.status', 'failed');
+
+        // Re-sync uuid1 -> duplicate
+        $res2 = $this->actingAs($kasir, 'sanctum')->postJson('/api/transactions/sync', [
+            'transactions' => [
+                [
+                    'client_uuid'    => $uuid1,
+                    'occurred_at'    => now()->subMinutes(10)->toIso8601String(),
+                    'payment_method' => 'qris',
+                    'paid_amount'    => 44000,
+                    'items'          => [['product_id' => $product->id, 'qty' => 2]],
+                ],
+            ],
+        ]);
+
+        $res2->assertStatus(200)
+            ->assertJsonPath('data.0.status', 'duplicate');
+    }
 }

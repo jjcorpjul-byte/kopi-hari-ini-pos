@@ -67,10 +67,12 @@ class HppService
 
         return [
             'method'       => $method,
+            'unit'         => $product->unit,
             'cost_before'  => $product->current_cost,
             'cost_after'   => $newCost,
             'stock_before' => $product->stock_qty,
             'stock_after'  => $product->stock_qty + $qtyIn,
+            'qty_after'    => $product->stock_qty + $qtyIn,
         ];
     }
 

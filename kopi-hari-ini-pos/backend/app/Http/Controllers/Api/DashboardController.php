@@ -60,13 +60,12 @@ class DashboardController extends Controller
         $format = $request->query('format', 'csv');
 
         $data     = $this->report->getProfitLoss($year, $month);
-        $filename = "laporan-laba-rugi-{$year}-{$month:02d}";
+        $filename = sprintf('laporan-laba-rugi-%d-%02d', $year, $month);
 
-        if ($format === 'csv') {
-            return $this->exportCsv($data, $filename);
+        if ($format === 'pdf') {
+            return $this->exportPdf($data, $filename);
         }
 
-        // PDF placeholder — returns CSV if DOMPDF not installed
         return $this->exportCsv($data, $filename);
     }
 
@@ -128,5 +127,79 @@ class DashboardController extends Controller
         };
 
         return response()->stream($callback, 200, $headers);
+    }
+
+    /**
+     * Generate a clean, valid PDF 1.4 document using standard Helvetica/Courier fonts
+     * without requiring external PDF extensions.
+     */
+    private function exportPdf(array $data, string $filename)
+    {
+        $fmtRp = fn(int $val): string => ($val < 0 ? '-Rp ' : 'Rp ') . number_format(abs($val), 0, ',', '.');
+
+        $lines = [
+            ['title' => true, 'text' => 'KOPI HARI INI - LAPORAN LABA RUGI'],
+            ['title' => false, 'text' => 'Periode: ' . strtoupper((string) ($data['label'] ?? $data['period']))],
+            ['title' => false, 'text' => str_repeat('-', 72)],
+            ['title' => false, 'text' => sprintf('%-42s %28s', 'Omzet Bruto', $fmtRp((int) $data['revenue']))],
+            ['title' => false, 'text' => sprintf('%-42s %28s', 'Total HPP', '(' . $fmtRp((int) $data['total_cogs']) . ')')],
+            ['title' => true,  'text' => sprintf('%-42s %28s', 'Laba Kotor (' . $data['gross_margin'] . '%)', $fmtRp((int) $data['gross_profit']))],
+            ['title' => false, 'text' => str_repeat('-', 72)],
+            ['title' => true,  'text' => 'BEBAN OPERASIONAL'],
+        ];
+
+        foreach ($data['expenses'] as $exp) {
+            $lines[] = [
+                'title' => false,
+                'text'  => sprintf('  %-40s %28s', substr((string) $exp['category'], 0, 38), '(' . $fmtRp((int) $exp['amount']) . ')'),
+            ];
+        }
+
+        $lines[] = ['title' => false, 'text' => sprintf('%-42s %28s', 'Total Beban Operasional', '(' . $fmtRp((int) $data['total_expenses']) . ')')];
+        $lines[] = ['title' => false, 'text' => str_repeat('=', 72)];
+        $lines[] = ['title' => true,  'text' => sprintf('%-42s %28s', 'Laba Bersih (' . $data['net_margin'] . '%)', $fmtRp((int) $data['net_profit']))];
+        $lines[] = ['title' => false, 'text' => ''];
+        $lines[] = ['title' => false, 'text' => sprintf('%-42s %28s', 'Nilai Aset Persediaan', $fmtRp((int) $data['inventory_value']))];
+        $lines[] = ['title' => false, 'text' => 'Dicetak pada: ' . now()->format('d/m/Y H:i') . ' WIB'];
+
+        $stream = '';
+        $y = 780;
+        foreach ($lines as $line) {
+            $font = $line['title'] ? '/F2' : '/F1';
+            $size = $line['title'] ? 11 : 10;
+            $escaped = str_replace(['\\', '(', ')'], ['\\\\', '\\(', '\\)'], $line['text']);
+            $stream .= sprintf("BT %s %d Tf 1 0 0 1 48 %d Tm (%s) Tj ET\n", $font, $size, $y, $escaped);
+            $y -= 18;
+            if ($y < 50) {
+                break;
+            }
+        }
+
+        $objects = [];
+        $objects[] = "1 0 obj\n<< /Type /Catalog /Pages 2 0 R >>\nendobj\n";
+        $objects[] = "2 0 obj\n<< /Type /Pages /Kids [3 0 R] /Count 1 >>\nendobj\n";
+        $objects[] = "3 0 obj\n<< /Type /Page /Parent 2 0 R /MediaBox [0 0 595 842] /Contents 4 0 R /Resources << /Font << /F1 5 0 R /F2 6 0 R >> >> >>\nendobj\n";
+        $objects[] = "4 0 obj\n<< /Length " . strlen($stream) . " >>\nstream\n" . $stream . "endstream\nendobj\n";
+        $objects[] = "5 0 obj\n<< /Type /Font /Subtype /Type1 /BaseFont /Courier >>\nendobj\n";
+        $objects[] = "6 0 obj\n<< /Type /Font /Subtype /Type1 /BaseFont /Courier-Bold >>\nendobj\n";
+
+        $pdf = "%PDF-1.4\n";
+        $offsets = [0];
+        foreach ($objects as $obj) {
+            $offsets[] = strlen($pdf);
+            $pdf .= $obj;
+        }
+        $xrefPos = strlen($pdf);
+        $pdf .= "xref\n0 " . (count($objects) + 1) . "\n";
+        $pdf .= "0000000000 65535 f \n";
+        for ($i = 1; $i <= count($objects); $i++) {
+            $pdf .= sprintf("%010d 00000 n \n", $offsets[$i]);
+        }
+        $pdf .= "trailer\n<< /Size " . (count($objects) + 1) . " /Root 1 0 R >>\nstartxref\n{$xrefPos}\n%%EOF";
+
+        return response($pdf, 200, [
+            'Content-Type'        => 'application/pdf',
+            'Content-Disposition' => "attachment; filename={$filename}.pdf",
+        ]);
     }
 }

@@ -153,7 +153,7 @@ class TransactionController extends Controller
         });
 
         return response()->json([
-            'data' => $this->formatTransaction($transaction->load('items')),
+            'data' => $this->formatTransaction($transaction->load(['items', 'user'])),
         ], 201);
     }
 
@@ -201,15 +201,20 @@ class TransactionController extends Controller
     public function sync(Request $request): JsonResponse
     {
         $request->validate([
-            'transactions'   => 'required|array|min:1|max:20',
+            'transactions'                     => 'required|array|min:1|max:20',
+            'transactions.*.client_uuid'       => 'nullable|uuid',
+            'transactions.*.occurred_at'       => 'nullable|date',
+            'transactions.*.table_label'       => 'nullable|string|max:30',
+            'transactions.*.payment_method'    => 'required|in:tunai,qris,kartu',
+            'transactions.*.paid_amount'       => 'required|integer|min:0',
+            'transactions.*.items'             => 'required|array|min:1',
+            'transactions.*.items.*.product_id'=> 'required|integer|exists:products,id',
+            'transactions.*.items.*.qty'       => 'required|numeric|min:0.001',
         ]);
 
         $results = [];
         foreach ($request->transactions as $txData) {
             try {
-                $fakeRequest = Request::create('', 'POST', $txData);
-                $fakeRequest->headers->set('Authorization', $request->header('Authorization'));
-
                 // Check duplicate first
                 if (!empty($txData['client_uuid'])) {
                     $existing = Transaction::where('client_uuid', $txData['client_uuid'])->first();
@@ -218,20 +223,30 @@ class TransactionController extends Controller
                             'client_uuid' => $txData['client_uuid'],
                             'status'      => 'duplicate',
                             'invoice_no'  => $existing->invoice_no,
+                            'id'          => $existing->id,
                         ];
                         continue;
                     }
                 }
 
-                // Process via store
-                $txData['is_offline'] = true;
-                $mergedRequest        = new Request($txData);
-                $mergedRequest->setUserResolver($request->getUserResolver());
+                $occurredAt = isset($txData['occurred_at'])
+                    ? Carbon::parse($txData['occurred_at'])
+                    : now();
+
+                if (abs($occurredAt->diffInHours(now())) > 24) {
+                    $results[] = [
+                        'client_uuid' => $txData['client_uuid'] ?? null,
+                        'status'      => 'failed',
+                        'reason'      => 'Waktu transaksi tidak boleh berbeda lebih dari 24 jam dari waktu server.',
+                    ];
+                    continue;
+                }
 
                 $response = $this->processSingleOfflineTx($txData, $request->user()->id);
                 $results[] = [
                     'client_uuid' => $txData['client_uuid'] ?? null,
                     'status'      => 'accepted',
+                    'id'          => $response->id,
                     'invoice_no'  => $response->invoice_no,
                     'total'       => $response->total,
                 ];
@@ -293,6 +308,12 @@ class TransactionController extends Controller
                     ->lockForUpdate()
                     ->firstOrFail();
 
+                if (!$product->is_active) {
+                    throw ValidationException::withMessages([
+                        'items' => ["Produk {$product->name} tidak aktif."],
+                    ]);
+                }
+
                 [$unitCost, $lineCogs] = $this->stock->deductForSale(
                     $product, (float) $item['qty'], $userId, $transaction
                 );
@@ -323,6 +344,12 @@ class TransactionController extends Controller
             $taxAmount   = (int) round($subtotal * $taxPercent / 100);
             $total       = $subtotal + $taxAmount;
             $grossProfit = $total - $totalCogs;
+
+            if ($data['payment_method'] === 'tunai' && $data['paid_amount'] < $total) {
+                throw ValidationException::withMessages([
+                    'paid_amount' => ['Uang diterima kurang dari total pembayaran.'],
+                ]);
+            }
 
             $transaction->update([
                 'subtotal'     => $subtotal,

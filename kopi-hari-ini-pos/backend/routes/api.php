@@ -35,12 +35,14 @@ Route::middleware(['auth:sanctum', 'throttle:120,1'])->group(function () {
     Route::get('/products/pos', [ProductController::class, 'posProducts'])
         ->middleware('role:admin,kasir');
 
-    // Products management (admin only for write operations)
-    Route::get('/products',            [ProductController::class, 'index']);
-    Route::post('/products/import',    [ProductController::class, 'import'])->middleware('role:admin');
-    Route::post('/products',           [ProductController::class, 'store'])->middleware('role:admin');
-    Route::put('/products/{product}',  [ProductController::class, 'update'])->middleware('role:admin');
-    Route::delete('/products/{product}',[ProductController::class, 'destroy'])->middleware('role:admin');
+    // Products management (admin only)
+    Route::middleware('role:admin')->group(function () {
+        Route::get('/products',            [ProductController::class, 'index']);
+        Route::post('/products/import',    [ProductController::class, 'import']);
+        Route::post('/products',           [ProductController::class, 'store']);
+        Route::put('/products/{product}',  [ProductController::class, 'update']);
+        Route::delete('/products/{product}',[ProductController::class, 'destroy']);
+    });
     Route::get('/products/{product}/summary', [ProductController::class, 'summary'])
         ->middleware('role:admin,manajer');
 
